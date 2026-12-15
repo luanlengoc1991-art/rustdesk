@@ -184,12 +184,28 @@ try {
   Write-Host '================================================================' -ForegroundColor Green
   Write-Host ''
 
-  # Bước 1: Cài đặt RustDesk Windows Service nếu chưa cài
+  # Bước 1: Cài đặt RustDesk Windows Service nếu chưa cài (tự động tải bản chính thức x86_64 nếu máy mới chưa có sẵn)
   if (-not (Test-Path $installedExe)) {
     if (-not (Test-Path $portableExe)) {
-      Write-Host "Không tìm thấy rustdesk.exe tại $portableExe" -ForegroundColor Red
-      Read-Host 'Nhấn Enter để đóng'
-      exit 1
+      $dlCandidate = Get-ChildItem -Path (Join-Path $env:USERPROFILE 'Downloads') -Filter 'rustdesk*x86_64*.exe' -ErrorAction SilentlyContinue |
+        Sort-Object LastWriteTime -Descending | Select-Object -First 1
+      if ($dlCandidate) {
+        $portableExe = $dlCandidate.FullName
+      } else {
+        Write-Host '[1/3] Máy này chưa có RustDesk — đang tải bản cài chính thức mới nhất từ GitHub RustDesk...' -ForegroundColor Cyan
+        [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+        $rel = Invoke-RestMethod -Uri 'https://api.github.com/repos/rustdesk/rustdesk/releases/latest' -Headers @{ 'User-Agent' = 'LNL-RustDesk-Setup' } -TimeoutSec 20
+        $asset = $rel.assets | Where-Object { $_.name -match '^rustdesk-[0-9.]+-x86_64\.exe$' } | Select-Object -First 1
+        if (-not $asset) {
+          throw 'Không tìm thấy gói cài rustdesk-x86_64.exe trên GitHub Releases.'
+        }
+        $tmpExe = Join-Path $env:TEMP $asset.name
+        Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $tmpExe -UseBasicParsing -TimeoutSec 120
+        if (-not (Test-Path $tmpExe) -or (Get-Item $tmpExe).Length -lt 5MB) {
+          throw 'Tải gói cài RustDesk chưa hoàn tất hoặc dung lượng không hợp lệ.'
+        }
+        $portableExe = $tmpExe
+      }
     }
     Write-Host '[1/3] Đang cài RustDesk thành Windows Service (tự chạy 24/7 + đi qua màn hình khóa)...' -ForegroundColor Cyan
     # Không dùng -Wait vì --silent-install tự mở luôn tray rustdesk.exe chạy nền sau khi cài xong
@@ -201,6 +217,16 @@ try {
     }
   } else {
     Write-Host '[1/3] RustDesk Windows Service đã cài sẵn — đang kiểm tra trạng thái Running...' -ForegroundColor Green
+  }
+
+  # Tắt tự ngủ (Sleep) khi cắm điện để máy luôn Online 24/7 đón kết nối từ iPhone (vẫn giữ tắt màn hình tiết kiệm điện)
+  try { & powercfg.exe /change standby-timeout-ac 0 | Out-Null } catch { }
+
+  # Tự đăng ký MCP Server vào Antigravity, Claude Code và Codex trên máy này nếu có Node.js
+  $regScript = Join-Path $PSScriptRoot 'register-mcp.cjs'
+  $nodeCmd = Get-Command 'node.exe' -ErrorAction SilentlyContinue
+  if ($nodeCmd -and (Test-Path $regScript)) {
+    try { & $nodeCmd.Source $regScript | Out-Null } catch { }
   }
 
   if (-not (Test-Path $installedExe)) {
