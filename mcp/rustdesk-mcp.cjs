@@ -280,11 +280,12 @@ const TOOLS = [
   },
   {
     name: 'rustdesk_setup_unattended',
-    description: 'Mở trình thiết lập 1 chạm (UAC chính thức của Windows) để cài RustDesk Service + đặt mật khẩu cố định cho iPhone/Android vào thẳng không hỏi lại.',
+    description: 'Mở trình thiết lập 1 chạm (UAC chính thức của Windows) để cài RustDesk Service + tự sinh & đặt mật khẩu cố định cho iPhone/Android vào thẳng không hỏi lại.',
     inputSchema: {
       type: 'object',
       properties: {
-        launch: { type: 'boolean', description: 'Đặt true để bật cửa sổ thiết lập UAC chính thức cho người dùng xác nhận; mặc định false chỉ trả hướng dẫn & trạng thái.' },
+        launch: { type: 'boolean', description: 'Đặt true để bật hộp thoại UAC chính thức cho người dùng bấm Yes 1 chạm; mặc định false chỉ trả hướng dẫn & trạng thái.' },
+        autoPassword: { type: 'boolean', description: 'Mặc định true: tự sinh mật khẩu cố định mạnh ngẫu nhiên (không cần gõ phím) và hiện trên cửa sổ máy chủ.' },
       },
       additionalProperties: false,
     },
@@ -320,19 +321,25 @@ async function callTool(name, args = {}) {
         launched: false,
         script: SETUP_SCRIPT,
         unattended: st.unattended,
-        note: 'Gọi lại với launch:true (hoặc chạy trực tiếp script) để bật hộp thoại UAC chính thức cài RustDesk Service và đặt mật khẩu cố định.',
+        note: 'Gọi lại với launch:true để bật hộp thoại UAC chính thức (người dùng chỉ bấm Yes 1 chạm, tự sinh mật khẩu cố định không cần gõ phím).',
       };
     }
     if (!fs.existsSync(SETUP_SCRIPT)) throw new Error('Không tìm thấy script thiết lập: ' + SETUP_SCRIPT);
-    spawn('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', SETUP_SCRIPT], {
-      detached: true,
-      stdio: 'ignore',
-      windowsHide: false,
-    }).unref();
+    const autoPw = args.autoPassword !== false;
+    const psArgList = autoPw
+      ? `@('-NoProfile','-ExecutionPolicy','Bypass','-File','${SETUP_SCRIPT.replace(/'/g, "''")}','-AutoPassword')`
+      : `@('-NoProfile','-ExecutionPolicy','Bypass','-File','${SETUP_SCRIPT.replace(/'/g, "''")}')`;
+    // Gọi trực tiếp ShellExecute RunAs để hộp thoại UAC hiện nổi ngay trước mặt người dùng và tiến trình được AppInfo quản lý độc lập
+    execFileSync('powershell.exe', [
+      '-NoProfile',
+      '-Command',
+      `Start-Process -FilePath 'powershell.exe' -Verb RunAs -ArgumentList ${psArgList}`,
+    ], { encoding: 'utf8', windowsHide: true, timeout: 120000 });
     return {
       launched: true,
+      autoPassword: autoPw,
       script: SETUP_SCRIPT,
-      note: 'Đã mở hộp thoại thiết lập chính thức (Windows UAC) — bạn bấm Yes rồi nhập mật khẩu cố định muốn dùng trên iPhone.',
+      note: 'Người dùng đã xác nhận hộp thoại UAC — cửa sổ thiết lập đang tự động hoàn tất cấu hình và hiển thị ID + Mật khẩu cố định trên màn hình.',
     };
   }
   throw new Error(`Không có công cụ: ${name}`);
