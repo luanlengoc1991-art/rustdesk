@@ -148,6 +148,9 @@ test('Giao thức stdio JSON-RPC 2.0 MCP: initialize, tools/list và tools/call 
     assert.equal(typeof parsed.unattended.ready, 'boolean');
 
     assert.ok(fs.existsSync(SETUP_PS1), 'phải có file setup-unattended.ps1');
+    const psRaw = fs.readFileSync(SETUP_PS1);
+    assert.equal(psRaw[0] === 0xef && psRaw[1] === 0xbb && psRaw[2] === 0xbf, true, 'setup-unattended.ps1 phải có UTF-8 BOM cho PowerShell 5.1');
+    assert.doesNotMatch(psRaw.toString('utf8'), /--silent-install'\s+-Wait/, 'không dùng -Wait với --silent-install tránh treo do tray chạy nền');
   } finally {
     child.stdin.end();
     child.kill();

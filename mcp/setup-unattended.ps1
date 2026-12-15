@@ -5,6 +5,7 @@
   Tuyệt đối không lưu mật khẩu dạng chữ thường ra đĩa.
 #>
 $ErrorActionPreference = 'Stop'
+try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch { }
 
 # Tự xin quyền Administrator qua hộp thoại UAC chính thức của Windows nếu đang chạy quyền thường
 $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
@@ -31,9 +32,11 @@ if (-not (Test-Path $installedExe)) {
     exit 1
   }
   Write-Host '[1/3] Đang cài RustDesk thành Windows Service (tự chạy 24/7 + đi qua màn hình khóa)...' -ForegroundColor Cyan
-  Start-Process -FilePath $portableExe -ArgumentList '--silent-install' -Wait
-  for ($i = 0; $i -lt 35; $i++) {
-    if ((Test-Path $installedExe) -and (Get-Service 'RustDesk' -ErrorAction SilentlyContinue)) { break }
+  # Không dùng -Wait vì --silent-install tự mở luôn tray rustdesk.exe chạy nền sau khi cài xong
+  Start-Process -FilePath $portableExe -ArgumentList '--silent-install'
+  for ($i = 0; $i -lt 45; $i++) {
+    $svcNow = Get-Service 'RustDesk' -ErrorAction SilentlyContinue
+    if ((Test-Path $installedExe) -and $svcNow -and $svcNow.Status -eq 'Running') { break }
     Start-Sleep -Seconds 1
   }
 }
