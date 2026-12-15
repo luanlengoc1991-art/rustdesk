@@ -37,12 +37,13 @@ function New-StrongEasyPassword([int]$Length = 10) {
 # Tự xin quyền Administrator qua hộp thoại UAC chính thức của Windows nếu đang chạy quyền thường
 $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 if (-not $isAdmin) {
-  $argList = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$PSCommandPath`"")
-  if ($AutoPassword) { $argList += '-AutoPassword' }
-  Start-Process powershell.exe -Verb RunAs -ArgumentList $argList
+  $autoFlag = if ($AutoPassword) { ' -AutoPassword' } else { '' }
+  $cmdLine = "-NoProfile -ExecutionPolicy Bypass -File `"$PSCommandPath`"$autoFlag"
+  Start-Process -FilePath 'powershell.exe' -Verb RunAs -ArgumentList $cmdLine
   exit 0
 }
 
+try {
 $installedExe = 'C:\Program Files\RustDesk\rustdesk.exe'
 $portableExe  = Join-Path $env:LOCALAPPDATA 'RustDesk\rustdesk.exe'
 $userCfgDir   = Join-Path $env:APPDATA 'RustDesk\config'
@@ -156,3 +157,9 @@ Write-Host '  3. Chạm dấu sao (Yêu thích) -> từ lần sau 1 chạm vào 
 Write-Host ''
 $displayAutoPw = $null
 Read-Host 'Sau khi nhập lên iPhone xong, nhấn Enter để đóng cửa sổ này'
+} catch {
+  Write-Host ''
+  Write-Host "Lỗi khi thiết lập: $($_.Exception.Message)" -ForegroundColor Red
+  Read-Host 'Nhấn Enter để đóng cửa sổ này'
+  exit 1
+}

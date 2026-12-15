@@ -184,3 +184,25 @@ test('register-mcp: gắn chuẩn vào Antigravity, Claude Code và Codex mà kh
     fs.rmSync(tmpHome, { recursive: true, force: true });
   }
 });
+
+test('Start-Process quoting: chạy chuẩn script PowerShell nằm trong thư mục có dấu cách ("CLAUDE CURSO LUAN") kèm cờ -AutoPassword', () => {
+  if (process.platform !== 'win32') return;
+  const { execFileSync } = require('node:child_process');
+  const spacedDir = fs.mkdtempSync(path.join(os.tmpdir(), 'CLAUDE CURSO TEST '));
+  try {
+    const ps1 = path.join(spacedDir, 'setup test.ps1');
+    const out = path.join(spacedDir, 'done.txt');
+    fs.writeFileSync(ps1, `param([switch]$AutoPassword)\nif ($AutoPassword) { 'READY_OK' | Set-Content -LiteralPath '${out.replace(/'/g, "''")}' -Encoding UTF8 }\n`, 'utf8');
+    const quotedScript = `"${ps1.replace(/"/g, '\\"')}"`;
+    const cliLine = `-NoProfile -ExecutionPolicy Bypass -File ${quotedScript} -AutoPassword`;
+    const psSingleQuoted = `'${cliLine.replace(/'/g, "''")}'`;
+    execFileSync('powershell.exe', [
+      '-NoProfile',
+      '-Command',
+      `Start-Process -FilePath 'powershell.exe' -WindowStyle Hidden -Wait -ArgumentList ${psSingleQuoted}`,
+    ], { encoding: 'utf8', windowsHide: true, timeout: 15000 });
+    assert.equal(fs.readFileSync(out, 'utf8').trim(), 'READY_OK');
+  } finally {
+    fs.rmSync(spacedDir, { recursive: true, force: true });
+  }
+});

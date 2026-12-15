@@ -326,14 +326,14 @@ async function callTool(name, args = {}) {
     }
     if (!fs.existsSync(SETUP_SCRIPT)) throw new Error('Không tìm thấy script thiết lập: ' + SETUP_SCRIPT);
     const autoPw = args.autoPassword !== false;
-    const psArgList = autoPw
-      ? `@('-NoProfile','-ExecutionPolicy','Bypass','-File','${SETUP_SCRIPT.replace(/'/g, "''")}','-AutoPassword')`
-      : `@('-NoProfile','-ExecutionPolicy','Bypass','-File','${SETUP_SCRIPT.replace(/'/g, "''")}')`;
-    // Gọi trực tiếp ShellExecute RunAs để hộp thoại UAC hiện nổi ngay trước mặt người dùng và tiến trình được AppInfo quản lý độc lập
+    // PowerShell 5.1 Start-Process nối mảng -ArgumentList không tự bọc ngoặc kép cho đường dẫn có dấu cách ("CLAUDE CURSO LUAN") -> bắt buộc bọc sẵn \"...\"
+    const quotedScript = `"${SETUP_SCRIPT.replace(/"/g, '\\"')}"`;
+    const cliLine = `-NoProfile -ExecutionPolicy Bypass -File ${quotedScript}${autoPw ? ' -AutoPassword' : ''}`;
+    const psSingleQuoted = `'${cliLine.replace(/'/g, "''")}'`;
     execFileSync('powershell.exe', [
       '-NoProfile',
       '-Command',
-      `Start-Process -FilePath 'powershell.exe' -Verb RunAs -ArgumentList ${psArgList}`,
+      `Start-Process -FilePath 'powershell.exe' -Verb RunAs -ArgumentList ${psSingleQuoted}`,
     ], { encoding: 'utf8', windowsHide: true, timeout: 120000 });
     return {
       launched: true,
