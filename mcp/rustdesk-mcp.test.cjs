@@ -149,7 +149,7 @@ test('Giao thức stdio JSON-RPC 2.0 MCP: initialize, tools/list và tools/call 
 
     assert.ok(fs.existsSync(SETUP_PS1), 'phải có file setup-unattended.ps1');
     const psRaw = fs.readFileSync(SETUP_PS1);
-    assert.equal(psRaw[0] === 0xef && psRaw[1] === 0xbb && psRaw[2] === 0xbf, true, 'setup-unattended.ps1 phải có UTF-8 BOM cho PowerShell 5.1');
+    assert.equal(psRaw[0] === 0xef && psRaw[1] === 0xbb && psRaw[2] === 0xbf && psRaw[3] !== 0xef, true, 'setup-unattended.ps1 phải có đúng 1 UTF-8 BOM duy nhất cho PowerShell 5.1');
     assert.doesNotMatch(psRaw.toString('utf8'), /--silent-install'\s+-Wait/, 'không dùng -Wait với --silent-install tránh treo do tray chạy nền');
   } finally {
     child.stdin.end();
@@ -194,7 +194,7 @@ test('Start-Process quoting: chạy chuẩn script PowerShell nằm trong thư m
     const out = path.join(spacedDir, 'done.txt');
     fs.writeFileSync(ps1, `param([switch]$AutoPassword)\nif ($AutoPassword) { 'READY_OK' | Set-Content -LiteralPath '${out.replace(/'/g, "''")}' -Encoding UTF8 }\n`, 'utf8');
     const quotedScript = `"${ps1.replace(/"/g, '\\"')}"`;
-    const cliLine = `-NoProfile -ExecutionPolicy Bypass -File ${quotedScript} -AutoPassword`;
+    const cliLine = `-NoProfile -STA -ExecutionPolicy Bypass -File ${quotedScript} -AutoPassword`;
     const psSingleQuoted = `'${cliLine.replace(/'/g, "''")}'`;
     execFileSync('powershell.exe', [
       '-NoProfile',
@@ -205,4 +205,22 @@ test('Start-Process quoting: chạy chuẩn script PowerShell nằm trong thư m
   } finally {
     fs.rmSync(spacedDir, { recursive: true, force: true });
   }
+});
+
+test('setup-unattended.ps1: cú pháp PowerShell 5.1 sạch 0 lỗi, kiểm tra ACK Done!, sinh mật khẩu dễ gõ trên iPhone và hiển thị TopMost trực tiếp từ RAM', () => {
+  if (process.platform !== 'win32') return;
+  const { execFileSync } = require('node:child_process');
+  const src = fs.readFileSync(SETUP_PS1, 'utf8');
+  assert.match(src, /\^\s*Done!\$/, 'phải kiểm tra phản hồi ACK Done! từ RustDesk daemon');
+  assert.match(src, /Show-TopMostCredentialCard/, 'phải mở hộp thoại TopMost trực tiếp từ biến trong RAM');
+  assert.doesNotMatch(src, /Get-Clipboard/, 'tuyệt đối không đọc lại từ Get-Clipboard tránh lệch mật khẩu cũ');
+
+  const genOut = execFileSync('powershell.exe', [
+    '-NoProfile',
+    '-STA',
+    '-ExecutionPolicy', 'Bypass',
+    '-File', SETUP_PS1,
+    '-TestGeneratorOnly',
+  ], { encoding: 'utf8', windowsHide: true, timeout: 10000 }).trim();
+  assert.equal(genOut, 'GENERATOR_OK');
 });

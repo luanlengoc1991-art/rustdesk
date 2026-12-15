@@ -329,7 +329,7 @@ async function callTool(name, args = {}) {
     const autoPw = args.autoPassword !== false;
     // PowerShell 5.1 Start-Process nối mảng -ArgumentList không tự bọc ngoặc kép cho đường dẫn có dấu cách ("CLAUDE CURSO LUAN") -> bắt buộc bọc sẵn \"...\"
     const quotedScript = `"${SETUP_SCRIPT.replace(/"/g, '\\"')}"`;
-    const cliLine = `-NoProfile -ExecutionPolicy Bypass -File ${quotedScript}${autoPw ? ' -AutoPassword' : ''}`;
+    const cliLine = `-NoProfile -STA -ExecutionPolicy Bypass -File ${quotedScript}${autoPw ? ' -AutoPassword' : ''}`;
     const psSingleQuoted = `'${cliLine.replace(/'/g, "''")}'`;
     execFileSync('powershell.exe', [
       '-NoProfile',
