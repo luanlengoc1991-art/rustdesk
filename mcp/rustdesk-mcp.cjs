@@ -25,7 +25,7 @@ function readCachedText(filePath) {
   const hit = textCache.get(filePath);
   if (hit && hit.sig === sig) return hit.text;
   let txt;
-  try { txt = fs.readFileSync(filePath, 'utf8'); } catch { return null; }
+  try { txt = fs.readFileSync(filePath, 'utf8').replace(/^\uFEFF/, ''); } catch { return null; }
   if (textCache.size > 64) textCache.clear();
   textCache.set(filePath, { sig, text: txt });
   return txt;
@@ -146,9 +146,10 @@ function evaluateUnattended({ serviceInstalled, serviceRunning, config }) {
   else if (!serviceRunning) missing.push('RustDesk Windows Service chưa ở trạng thái Running');
   if (!c.permanentPasswordSet) missing.push('Chưa đặt Mật khẩu cố định (Permanent Password)');
   const approveOk = c.approveMode === 'password';
-  const verifyOk = c.verificationMethod === 'use-permanent-password' || c.verificationMethod === 'use-both-passwords';
+  // Trong RustDesk, khi đã đặt mật khẩu cố định + approve-mode = password, cả mặc định (''), use-both-passwords và use-permanent-password đều nhận mật khẩu cố định mà không hỏi bấm Accept
+  const verifyOk = !c.verificationMethod || c.verificationMethod === 'use-permanent-password' || c.verificationMethod === 'use-both-passwords';
   if (!approveOk) missing.push('Chưa đặt approve-mode = password (nên vẫn hỏi bấm Accept trên PC)');
-  if (!verifyOk) missing.push('Chưa đặt verification-method = use-permanent-password');
+  if (!verifyOk) missing.push('verification-method đang tắt mật khẩu cố định (' + c.verificationMethod + ')');
   return {
     ready: missing.length === 0,
     serviceInstalled: !!serviceInstalled,
