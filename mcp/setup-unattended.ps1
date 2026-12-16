@@ -126,10 +126,10 @@ function Show-TopMostCredentialCard([string]$MachineId, [string]$LanIp, [string]
   $form.Controls.Add($txtPw)
 
   $lblGuide = New-Object System.Windows.Forms.Label
-  $lblGuide.Text = "Thao tác 1 lần duy nhất trên iPhone:`r`n" +
-                   "• Mở app RustDesk -> nhập ID $MachineId -> bấm Kết nối.`r`n" +
-                   "• Gõ đúng mật khẩu màu vàng ở trên (chữ đầu tiên VIẾT HOA) -> BẬT 'Remember password' (Nhớ mật khẩu).`r`n" +
-                   "• Từ lần sau chỉ chạm 1 lần vào thẻ $MachineId là vào thẳng PC, không hỏi lại kể cả khi khóa màn hình!"
+  $lblGuide.Text = "Kết nối 3 chiều (Điện thoại <-> Máy Nhà <-> Máy Công Ty):`r`n" +
+                   "• Điện thoại (iPhone/Android) -> nhập ID $MachineId + mật khẩu vàng ở trên -> bật 'Remember password'.`r`n" +
+                   "• Máy tính kia -> mở tab Favorites (Yêu thích, đã tự ghim sẵn thẻ máy đối diện) -> nhập mật khẩu 1 lần & bật 'Remember password'.`r`n" +
+                   "• Từ lần sau cả Điện thoại, Máy Nhà và Máy Công Ty đều chạm 1 lần vào thẳng 24/7 (kể cả màn hình khóa)!"
   $lblGuide.Font = New-Object System.Drawing.Font('Segoe UI', 9.5, [System.Drawing.FontStyle]::Regular)
   $lblGuide.ForeColor = $fgWhite
   $lblGuide.Location = New-Object System.Drawing.Point(24, 216)
@@ -222,8 +222,9 @@ try {
   # Tắt tự ngủ (Sleep) khi cắm điện để máy luôn Online 24/7 đón kết nối từ iPhone (vẫn giữ tắt màn hình tiết kiệm điện)
   try { & powercfg.exe /change standby-timeout-ac 0 | Out-Null } catch { }
 
-  # Tự đăng ký MCP Server vào Antigravity, Claude Code và Codex trên máy này nếu có Node.js
+  # Tự đăng ký MCP Server vào Antigravity, Claude Code và Codex + đồng bộ danh bạ 2 chiều Máy Công Ty <-> Máy Nhà
   $regScript = Join-Path $PSScriptRoot 'register-mcp.cjs'
+  $mcpScript = Join-Path $PSScriptRoot 'rustdesk-mcp.cjs'
   $nodeCmd = Get-Command 'node.exe' -ErrorAction SilentlyContinue
   if ($nodeCmd -and (Test-Path $regScript)) {
     try { & $nodeCmd.Source $regScript | Out-Null } catch { }
@@ -317,6 +318,14 @@ try {
     }
     $marker | ConvertTo-Json | Set-Content -Path (Join-Path $userCfgDir 'lnl-unattended-status.json') -Encoding UTF8
   } catch { }
+
+  # Đồng bộ ID máy hiện tại vào mcp/devices.json và tự động ghim thẻ máy đối diện (Công Ty <-> Nhà) vào Favorites
+  if ($nodeCmd -and (Test-Path $mcpScript)) {
+    try {
+      $meshOut = & $nodeCmd.Source $mcpScript --sync-mesh 2>$null | Out-String
+      if ($meshOut) { Write-Host "  Đã đồng bộ danh bạ Yêu thích 2 chiều (Công Ty <-> Nhà)." -ForegroundColor Cyan }
+    } catch { }
+  }
 
   Write-Host ''
   Write-Host '==================== HOÀN TẤT 100% (ACK: Done!) ====================' -ForegroundColor Green

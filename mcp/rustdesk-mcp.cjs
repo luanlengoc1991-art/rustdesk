@@ -11,6 +11,7 @@ const readline = require('node:readline');
 const { execFileSync, spawn } = require('node:child_process');
 
 const SETUP_SCRIPT = path.join(__dirname, 'setup-unattended.ps1');
+const DEFAULT_DEVICES_FILE = path.join(__dirname, 'devices.json');
 const INSTALLED_EXE = 'C:\\Program Files\\RustDesk\\rustdesk.exe';
 const USER_CONFIG_DIR = path.join(process.env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming'), 'RustDesk', 'config');
 const SERVICE_CONFIG_DIR = 'C:\\Windows\\ServiceProfiles\\LocalService\\AppData\\Roaming\\RustDesk\\config';
@@ -122,12 +123,13 @@ function listPeersInDir(dir) {
     const full = path.join(peersDir, e.name);
     const txt = readCachedText(full) || '';
     const p = parseSimpleToml(txt);
+    const opts = (p.options && typeof p.options === 'object') ? p.options : {};
     const info = (p.info && typeof p.info === 'object') ? p.info : {};
     let mtime = null;
     try { mtime = fs.statSync(full).mtime.toISOString(); } catch { /* bỏ qua */ }
     out.push({
       id,
-      alias: String(p.alias || info.alias || '').trim(),
+      alias: String(opts.alias || p.alias || info.alias || '').trim(),
       hostname: String(info.hostname || p.hostname || '').trim(),
       username: String(info.username || p.username || '').trim(),
       platform: String(info.platform || p.platform || '').trim(),
@@ -137,6 +139,225 @@ function listPeersInDir(dir) {
   }
   out.sort((a, b) => Number(b.favorite) - Number(a.favorite) || a.id.localeCompare(b.id));
   return out;
+}
+
+function tomlSingleQuote(val) {
+  return `'${String(val ?? '').replace(/[\r\n]/g, ' ').replace(/'/g, "''")}'`;
+}
+
+function writeAtomicUtf8(filePath, content) {
+  fs.mkdirSync(path.dirname(filePath), { recursive: true });
+  const tmp = `${filePath}.tmp-${process.pid}-${Date.now()}`;
+  fs.writeFileSync(tmp, content, 'utf8');
+  fs.renameSync(tmp, filePath);
+  textCache.delete(filePath);
+}
+
+function upsertTomlSectionKeys(rawText, sectionName, kvPairs) {
+  const entries = Object.entries(kvPairs).filter(([, v]) => v !== undefined && v !== null && String(v).trim() !== '');
+  if (!entries.length) return rawText;
+
+  const lines = String(rawText || '').length ? String(rawText).split(/\r?\n/) : [];
+  const header = `[${sectionName}]`;
+  let secStart = -1;
+  let secEnd = lines.length;
+
+  for (let i = 0; i < lines.length; i++) {
+    const t = lines[i].trim();
+    if (t === header) {
+      secStart = i;
+      for (let j = i + 1; j < lines.length; j++) {
+        if (/^\[[^\]]+\]$/.test(lines[j].trim())) {
+          secEnd = j;
+          break;
+        }
+      }
+      break;
+    }
+  }
+
+  if (secStart === -1) {
+    if (lines.length && lines[lines.length - 1].trim() !== '') lines.push('');
+    lines.push(header);
+    for (const [k, v] of entries) {
+      lines.push(`${k} = ${tomlSingleQuote(v)}`);
+    }
+  } else {
+    for (const [k, v] of entries) {
+      const keyRe = new RegExp(`^\\s*${k.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*=`);
+      let replaced = false;
+      for (let i = secStart + 1; i < secEnd; i++) {
+        if (keyRe.test(lines[i])) {
+          lines[i] = `${k} = ${tomlSingleQuote(v)}`;
+          replaced = true;
+          break;
+        }
+      }
+      if (!replaced) {
+        lines.splice(secStart + 1, 0, `${k} = ${tomlSingleQuote(v)}`);
+        secEnd++;
+      }
+    }
+  }
+  return `${lines.join('\n').trimEnd()}\n`;
+}
+
+function upsertFavInLocalToml(localTomlPath, peerId, favorite = true) {
+  const existing = fs.existsSync(localTomlPath) ? fs.readFileSync(localTomlPath, 'utf8').replace(/^\uFEFF/, '') : '';
+  const favMatch = /^fav\s*=\s*\[([\s\S]*?)\]/m.exec(existing);
+  let favList = [];
+  if (favMatch) {
+    favList = favMatch[1]
+      .split(',')
+      .map((s) => unquoteToml(s))
+      .filter(Boolean);
+  }
+  const set = new Set(favList);
+  if (favorite) set.add(peerId);
+  else set.delete(peerId);
+  const formattedFav = `fav = [${Array.from(set).map(tomlSingleQuote).join(', ')}]`;
+
+  let updated;
+  if (favMatch) {
+    updated = existing.replace(/^fav\s*=\s*\[[\s\S]*?\]/m, formattedFav);
+  } else if (existing.trim()) {
+    const firstSec = existing.search(/^\[[^\]]+\]/m);
+    if (firstSec === 0) {
+      updated = `${formattedFav}\n\n${existing}`;
+    } else if (firstSec > 0) {
+      updated = `${existing.slice(0, firstSec).trimEnd()}\n${formattedFav}\n\n${existing.slice(firstSec)}`;
+    } else {
+      updated = `${existing.trimEnd()}\n${formattedFav}\n`;
+    }
+  } else {
+    updated = `remote_id = ''\n${formattedFav}\n`;
+  }
+  writeAtomicUtf8(localTomlPath, `${updated.trimEnd()}\n`);
+  return Array.from(set);
+}
+
+function upsertPeerFavorite(configDir, { id, alias = '', hostname = '', platform = 'Windows', favorite = true } = {}) {
+  const peerId = validatePeerId(id);
+  const peersDir = path.join(configDir, 'peers');
+  fs.mkdirSync(peersDir, { recursive: true });
+  const peerFile = path.join(peersDir, `${peerId}.toml`);
+  let txt = fs.existsSync(peerFile) ? fs.readFileSync(peerFile, 'utf8').replace(/^\uFEFF/, '') : '';
+
+  if (alias) {
+    txt = upsertTomlSectionKeys(txt, 'options', { alias: String(alias).trim() });
+  }
+  if (hostname || platform) {
+    txt = upsertTomlSectionKeys(txt, 'info', {
+      hostname: hostname ? String(hostname).trim() : undefined,
+      platform: platform ? String(platform).trim() : undefined,
+    });
+  }
+  if (!txt.trim()) {
+    txt = `[info]\nplatform = ${tomlSingleQuote(platform || 'Windows')}\n`;
+  }
+  writeAtomicUtf8(peerFile, txt);
+
+  const localTomlPath = path.join(configDir, 'RustDesk_local.toml');
+  const fav = upsertFavInLocalToml(localTomlPath, peerId, favorite !== false);
+  return { id: peerId, alias: String(alias || '').trim(), hostname: String(hostname || '').trim(), favorite: fav.includes(peerId), peerFile };
+}
+
+function loadDevicesRegistry(devicesFile = DEFAULT_DEVICES_FILE) {
+  const fallback = {
+    devices: {
+      office: { role: 'office', alias: 'Máy Công Ty - ALPHA Luân', id: '39765282', hostname: 'DESKTOP-ARH78EU', updatedAt: '' },
+      home: { role: 'home', alias: 'Máy Nhà - Luân', id: '', hostname: '', updatedAt: '' },
+    },
+  };
+  if (!fs.existsSync(devicesFile)) return fallback;
+  try {
+    const parsed = JSON.parse(fs.readFileSync(devicesFile, 'utf8'));
+    if (!parsed || typeof parsed !== 'object' || typeof parsed.devices !== 'object') return fallback;
+    return parsed;
+  } catch {
+    return fallback;
+  }
+}
+
+function saveDevicesRegistry(devicesFile, registry) {
+  const cleanDevices = {};
+  for (const [k, v] of Object.entries(registry?.devices || {})) {
+    if (!v || typeof v !== 'object') continue;
+    const role = String(v.role || k).trim();
+    const rawId = String(v.id || '').trim();
+    cleanDevices[role] = {
+      role,
+      alias: String(v.alias || '').trim(),
+      id: rawId ? validatePeerId(rawId) : '',
+      hostname: String(v.hostname || '').trim(),
+      updatedAt: String(v.updatedAt || '').trim(),
+    };
+  }
+  writeAtomicUtf8(devicesFile, `${JSON.stringify({ devices: cleanDevices }, null, 2)}\n`);
+  return { devices: cleanDevices };
+}
+
+function detectSelfRole(regDevices, { selfRole, selfId, selfHostname }) {
+  if (selfRole && String(selfRole).trim()) return String(selfRole).trim();
+  for (const [role, info] of Object.entries(regDevices)) {
+    if (selfId && info?.id && info.id === selfId) return role;
+  }
+  for (const [role, info] of Object.entries(regDevices)) {
+    if (selfHostname && info?.hostname && info.hostname.toUpperCase() === selfHostname.toUpperCase()) return role;
+  }
+  if (selfId === '39765282' || String(selfHostname || '').toUpperCase() === 'DESKTOP-ARH78EU') return 'office';
+  return 'home';
+}
+
+function syncMeshDevices({
+  configDir = USER_CONFIG_DIR,
+  devicesFile = DEFAULT_DEVICES_FILE,
+  selfId = '',
+  selfHostname = os.hostname(),
+  selfRole = '',
+  selfAlias = '',
+} = {}) {
+  const exe = resolveRustDeskExe();
+  const resolvedId = String(selfId || queryMachineId(exe) || '').trim();
+  const reg = loadDevicesRegistry(devicesFile);
+  const role = detectSelfRole(reg.devices, { selfRole, selfId: resolvedId, selfHostname });
+  const existingEntry = reg.devices[role] || {};
+  const defaultAlias = role === 'office' ? 'Máy Công Ty - ALPHA Luân' : (role === 'home' ? 'Máy Nhà - Luân' : role);
+
+  if (resolvedId) {
+    validatePeerId(resolvedId);
+    reg.devices[role] = {
+      role,
+      alias: String(selfAlias || existingEntry.alias || defaultAlias).trim(),
+      id: resolvedId,
+      hostname: String(selfHostname || existingEntry.hostname || '').trim(),
+      updatedAt: new Date().toISOString(),
+    };
+    saveDevicesRegistry(devicesFile, reg);
+  }
+
+  const pinnedPeers = [];
+  for (const [otherRole, info] of Object.entries(reg.devices)) {
+    if (!info || !info.id) continue;
+    if (resolvedId && info.id === resolvedId) continue;
+    if (!resolvedId && otherRole === role) continue;
+    const pinned = upsertPeerFavorite(configDir, {
+      id: info.id,
+      alias: info.alias || otherRole,
+      hostname: info.hostname || '',
+      platform: 'Windows',
+      favorite: true,
+    });
+    pinnedPeers.push({ role: otherRole, ...pinned });
+  }
+
+  return {
+    selfRole: role,
+    selfId: resolvedId,
+    devicesFile,
+    devices: reg.devices,
+    pinnedPeers,
+  };
 }
 
 function evaluateUnattended({ serviceInstalled, serviceRunning, config }) {
@@ -281,12 +502,40 @@ const TOOLS = [
   },
   {
     name: 'rustdesk_setup_unattended',
-    description: 'Mở trình thiết lập 1 chạm (UAC chính thức của Windows) để cài RustDesk Service + tự sinh & đặt mật khẩu cố định cho iPhone/Android vào thẳng không hỏi lại.',
+    description: 'Mở trình thiết lập 1 chạm (UAC chính thức của Windows) để cài RustDesk Service + tự sinh & đặt mật khẩu cố định cho iPhone/Android và máy tính khác vào thẳng không hỏi lại.',
     inputSchema: {
       type: 'object',
       properties: {
         launch: { type: 'boolean', description: 'Đặt true để bật hộp thoại UAC chính thức cho người dùng bấm Yes 1 chạm; mặc định false chỉ trả hướng dẫn & trạng thái.' },
         autoPassword: { type: 'boolean', description: 'Mặc định true: tự sinh mật khẩu cố định mạnh ngẫu nhiên (không cần gõ phím) và hiện trên cửa sổ máy chủ.' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'rustdesk_save_peer',
+    description: 'Lưu và ghim thiết bị (ví dụ Máy Nhà hoặc Máy Công Ty) vào mục Yêu thích (Favorites) của RustDesk kèm tên gợi nhớ (alias), bảo toàn mật khẩu đã nhớ trên máy và tuyệt đối không nhận/lưu mật khẩu qua MCP.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        id: { type: 'string', description: 'ID RustDesk của máy cần lưu (ví dụ ID Máy Nhà hoặc 39765282)' },
+        alias: { type: 'string', description: 'Tên hiển thị trên thẻ RustDesk (ví dụ: Máy Nhà - Luân)' },
+        role: { type: 'string', enum: ['home', 'office'], description: 'Tuỳ chọn: lưu luôn ID công khai vào sổ thiết bị chung (home hoặc office) để đồng bộ 2 chiều qua Bridge' },
+        hostname: { type: 'string', description: 'Tuỳ chọn: tên máy Windows' },
+        favorite: { type: 'boolean', description: 'Mặc định true: ghim lên tab Yêu thích' },
+      },
+      required: ['id', 'alias'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'rustdesk_sync_mesh',
+    description: 'Đồng bộ 2 chiều danh bạ Máy Công Ty <-> Máy Nhà từ mcp/devices.json: tự đăng ký ID công khai của máy hiện tại và ghim tất cả các máy còn lại vào Yêu thích (Favorites) của RustDesk.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        role: { type: 'string', enum: ['home', 'office'], description: 'Tuỳ chọn: chỉ định vai trò của máy hiện tại (home hoặc office)' },
+        alias: { type: 'string', description: 'Tuỳ chọn: tên hiển thị của máy hiện tại' },
       },
       additionalProperties: false,
     },
@@ -342,6 +591,35 @@ async function callTool(name, args = {}) {
       script: SETUP_SCRIPT,
       note: 'Người dùng đã xác nhận hộp thoại UAC — cửa sổ thiết lập đang tự động hoàn tất cấu hình và hiển thị ID + Mật khẩu cố định trên màn hình.',
     };
+  }
+  if (name === 'rustdesk_save_peer') {
+    const saved = upsertPeerFavorite(USER_CONFIG_DIR, {
+      id: args.id,
+      alias: args.alias,
+      hostname: args.hostname || '',
+      platform: 'Windows',
+      favorite: args.favorite !== false,
+    });
+    if (args.role) {
+      const reg = loadDevicesRegistry(DEFAULT_DEVICES_FILE);
+      reg.devices[args.role] = {
+        role: args.role,
+        alias: String(args.alias || reg.devices[args.role]?.alias || args.role).trim(),
+        id: saved.id,
+        hostname: String(args.hostname || reg.devices[args.role]?.hostname || '').trim(),
+        updatedAt: new Date().toISOString(),
+      };
+      saveDevicesRegistry(DEFAULT_DEVICES_FILE, reg);
+    }
+    return { ok: true, peer: saved };
+  }
+  if (name === 'rustdesk_sync_mesh') {
+    return syncMeshDevices({
+      configDir: USER_CONFIG_DIR,
+      devicesFile: DEFAULT_DEVICES_FILE,
+      selfRole: args.role || '',
+      selfAlias: args.alias || '',
+    });
   }
   throw new Error(`Không có công cụ: ${name}`);
 }
@@ -399,12 +677,31 @@ function startStdioServer() {
 }
 
 if (require.main === module) {
-  startStdioServer();
+  const argv = process.argv.slice(2);
+  if (argv.includes('--sync-mesh')) {
+    const roleIdx = argv.indexOf('--role');
+    const role = roleIdx >= 0 ? (argv[roleIdx + 1] || '') : '';
+    const res = syncMeshDevices({ selfRole: role });
+    console.log(JSON.stringify(res, null, 2));
+  } else if (argv[0] === '--save-peer' && argv[1]) {
+    const id = argv[1];
+    const alias = argv[2] || 'Máy Nhà - Luân';
+    const role = argv[3] || '';
+    callTool('rustdesk_save_peer', { id, alias, ...(role ? { role } : {}) })
+      .then((r) => console.log(JSON.stringify(r, null, 2)))
+      .catch((e) => { console.error(e.message); process.exit(1); });
+  } else {
+    startStdioServer();
+  }
 }
 
 module.exports = {
   inspectConfigDir,
   listPeersInDir,
+  upsertPeerFavorite,
+  loadDevicesRegistry,
+  saveDevicesRegistry,
+  syncMeshDevices,
   evaluateUnattended,
   validatePeerId,
   getSystemStatus,

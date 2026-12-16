@@ -1,0 +1,18 @@
+{
+  "devices": {
+    "office": {
+      "role": "office",
+      "alias": "Máy Công Ty - ALPHA Luân",
+      "id": "39765282",
+      "hostname": "DESKTOP-ARH78EU",
+      "updatedAt": "2026-12-16T02:07:59.961Z"
+    },
+    "home": {
+      "role": "home",
+      "alias": "Máy Nhà - Luân",
+      "id": "",
+      "hostname": "",
+      "updatedAt": ""
+    }
+  }
+}

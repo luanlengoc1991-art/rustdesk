@@ -135,7 +135,7 @@ test('Giao thức stdio JSON-RPC 2.0 MCP: initialize, tools/list và tools/call 
     send({ jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} });
     const r2 = await nextMsg();
     const names = r2.result.tools.map((t) => t.name);
-    for (const req of ['rustdesk_status', 'rustdesk_peers', 'rustdesk_connect', 'rustdesk_open', 'rustdesk_setup_unattended']) {
+    for (const req of ['rustdesk_status', 'rustdesk_peers', 'rustdesk_connect', 'rustdesk_open', 'rustdesk_setup_unattended', 'rustdesk_save_peer', 'rustdesk_sync_mesh']) {
       assert.ok(names.includes(req), `thiếu tool ${req}`);
     }
 
@@ -223,4 +223,107 @@ test('setup-unattended.ps1: cú pháp PowerShell 5.1 sạch 0 lỗi, kiểm tra 
     '-TestGeneratorOnly',
   ], { encoding: 'utf8', windowsHide: true, timeout: 10000 }).trim();
   assert.equal(genOut, 'GENERATOR_OK');
+});
+
+test('upsertPeerFavorite & syncMeshDevices: đồng bộ 2 chiều Máy Công Ty <-> Máy Nhà đúng chuẩn PeerConfig 1.5.5 và bảo toàn mật khẩu đã lưu', () => {
+  const mod = require(MCP_FILE);
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'rd-mesh-'));
+  try {
+    const officeCfg = path.join(tmpRoot, 'office-cfg');
+    const homeCfg = path.join(tmpRoot, 'home-cfg');
+    const devicesFile = path.join(tmpRoot, 'devices.json');
+    fs.mkdirSync(path.join(officeCfg, 'peers'), { recursive: true });
+    fs.mkdirSync(path.join(homeCfg, 'peers'), { recursive: true });
+
+    // Giả lập Máy Công Ty đã có sẵn RustDesk_local.toml với cấu hình cửa sổ ui_flutter
+    fs.writeFileSync(path.join(officeCfg, 'RustDesk_local.toml'), [
+      "remote_id = ''",
+      'fav = []',
+      '',
+      '[ui_flutter]',
+      "peer-sorting = 'Remote ID'",
+    ].join('\n'), 'utf8');
+
+    // Bước 1: Máy Công Ty (39765282) chạy syncMeshDevices -> tự ghi ID vào devices.json
+    const s1 = mod.syncMeshDevices({
+      configDir: officeCfg,
+      devicesFile,
+      selfId: '39765282',
+      selfHostname: 'DESKTOP-ARH78EU',
+      selfRole: 'office',
+      selfAlias: 'Máy Công Ty - ALPHA Luân',
+    });
+    assert.equal(s1.selfRole, 'office');
+    assert.equal(s1.pinnedPeers.length, 0);
+
+    // Bước 2: Máy Nhà (88776655) mở lên chạy syncMeshDevices -> tự ghi ID Máy Nhà + tự ghim Máy Công Ty (39765282) vào Yêu thích của Máy Nhà!
+    const s2 = mod.syncMeshDevices({
+      configDir: homeCfg,
+      devicesFile,
+      selfId: '88776655',
+      selfHostname: 'HOME-PC-LUAN',
+      selfRole: 'home',
+      selfAlias: 'Máy Nhà - Luân',
+    });
+    assert.equal(s2.selfRole, 'home');
+    assert.equal(s2.pinnedPeers.length, 1);
+    assert.equal(s2.pinnedPeers[0].id, '39765282');
+
+    const homePeers = mod.listPeersInDir(homeCfg);
+    assert.equal(homePeers.length, 1);
+    assert.equal(homePeers[0].id, '39765282');
+    assert.equal(homePeers[0].alias, 'Máy Công Ty - ALPHA Luân');
+    assert.equal(homePeers[0].favorite, true);
+
+    // Giả lập người dùng trên Máy Nhà đã nhập mật khẩu lần đầu & tích Remember password (RustDesk lưu mảng byte mã hoá + trusted_device_v2)
+    const officePeerOnHome = path.join(homeCfg, 'peers', '39765282.toml');
+    fs.writeFileSync(officePeerOnHome, [
+      'password = [11, 22, 33, 44]',
+      "trusted_device_v2 = 'TRUST_TOKEN_999'",
+      '',
+      '[options]',
+      "alias = 'Ten Cu'",
+      '',
+      '[info]',
+      "hostname = 'DESKTOP-ARH78EU'",
+      "platform = 'Windows'",
+    ].join('\n'), 'utf8');
+
+    // Chạy lại upsertPeerFavorite -> phải đổi được alias mới mà KHÔNG LÀM MẤT password & trusted_device_v2!
+    mod.upsertPeerFavorite(homeCfg, {
+      id: '39765282',
+      alias: 'Máy Công Ty - ALPHA Luân',
+      hostname: 'DESKTOP-ARH78EU',
+      platform: 'Windows',
+      favorite: true,
+    });
+    const preservedRaw = fs.readFileSync(officePeerOnHome, 'utf8');
+    assert.match(preservedRaw, /password = \[11, 22, 33, 44\]/, 'phải giữ nguyên password mã hoá local');
+    assert.match(preservedRaw, /trusted_device_v2 = 'TRUST_TOKEN_999'/, 'phải giữ nguyên token trusted device');
+    assert.equal(mod.listPeersInDir(homeCfg)[0].alias, 'Máy Công Ty - ALPHA Luân');
+
+    // Bước 3: Bridge đồng bộ devices.json về lại Máy Công Ty -> Máy Công Ty chạy syncMeshDevices -> tự ghim Máy Nhà (88776655) vào Yêu thích và giữ nguyên [ui_flutter]!
+    const s3 = mod.syncMeshDevices({
+      configDir: officeCfg,
+      devicesFile,
+      selfId: '39765282',
+      selfHostname: 'DESKTOP-ARH78EU',
+    });
+    assert.equal(s3.pinnedPeers.length, 1);
+    assert.equal(s3.pinnedPeers[0].id, '88776655');
+    const officePeers = mod.listPeersInDir(officeCfg);
+    assert.equal(officePeers.length, 1);
+    assert.equal(officePeers[0].id, '88776655');
+    assert.equal(officePeers[0].alias, 'Máy Nhà - Luân');
+    assert.equal(officePeers[0].favorite, true);
+
+    const officeLocalRaw = fs.readFileSync(path.join(officeCfg, 'RustDesk_local.toml'), 'utf8');
+    assert.match(officeLocalRaw, /peer-sorting = 'Remote ID'/, 'phải bảo toàn cấu hình ui_flutter sẵn có');
+
+    // Đảm bảo devices.json tuyệt đối không chứa trường nhạy cảm
+    const devRaw = fs.readFileSync(devicesFile, 'utf8');
+    assert.doesNotMatch(devRaw, /password|secret|salt|key_pair|token|enc_id/i);
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
 });
